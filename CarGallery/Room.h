@@ -16,7 +16,6 @@ struct Bay
 class Room
 {
 public:
-    glm::vec3 floorColor = glm::vec3(0.35f, 0.35f, 0.38f);
     glm::vec3 wallColor = glm::vec3(0.85f, 0.85f, 0.82f);
     glm::vec3 bayColor = glm::vec3(0.70f, 0.72f, 0.78f);
     glm::vec3 ceilingColor = glm::vec3(0.6f, 0.6f, 0.6f);
@@ -38,6 +37,7 @@ private:
     float hallRadius;
     std::vector<Bay> bayList;
     TriMesh floor, ceiling, wall, bayWall;
+    GLuint marbleTex = 0;
 
     void flatTri(glm::vec3 a, glm::vec3 b, glm::vec3 c, float height);
 };

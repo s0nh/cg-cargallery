@@ -7,6 +7,9 @@
 #include "imgui.h"
 #include "imgui_impl_glfw.h"
 #include "imgui_impl_opengl3.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
 #include <iostream>
 #include <vector>
 #include "Camera.h"
@@ -14,6 +17,15 @@
 #include "Pedestal.h"
 #include "Car.h"
 #include "CustomizePanel.h"
+#include "Lighting.h"
+#include "ShadowMaps.h"
+#include "EnvMap.h"
+#include "Bvh.h"
+#include "Picker.h"
+#include "DecalMask.h"
+
+using Clock = std::chrono::high_resolution_clock;
+static double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
 const unsigned int SCR_WIDTH = 1280;
 const unsigned int SCR_HEIGHT = 720;
@@ -110,6 +122,87 @@ int main()
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);  // a room face with the wrong winding disappears, so mistakes are visible
 
+    // 천장 가운데 점광원 1개 + 베이마다 차를 비추는 스포트라이트
+    std::vector<Light> lights;
+    Light centerLight;
+    centerLight.position = glm::vec3(0.0f, 5.5f, 0.0f);
+    centerLight.color = glm::vec3(0.8f, 0.8f, 0.85f);
+    lights.push_back(centerLight);
+    for (const Bay& bay : room.bays()) {
+        Light s;
+        s.position = bay.center + bay.inward * 2.5f + glm::vec3(0.0f, 5.6f, 0.0f);
+        s.direction = glm::normalize(bay.center + glm::vec3(0.0f, 0.8f, 0.0f) - s.position);
+        s.color = glm::vec3(1.5f, 1.4f, 1.25f);
+        s.cosInner = cos(glm::radians(24.0f));
+        s.cosOuter = cos(glm::radians(36.0f));
+        lights.push_back(s);
+    }
+
+    std::vector<Bvh> bvhs(cars.size());
+    for (size_t i = 0; i < cars.size(); i++) {
+        auto t0 = Clock::now();
+        bvhs[i].build(cars[i].parts());
+        std::cout << cars[i].name << " BVH: " << bvhs[i].triCount() << " tris, " << bvhs[i].nodeCount()
+                  << " nodes, " << msSince(t0) << " ms" << std::endl;
+    }
+
+    std::vector<DecalMask> decals(cars.size());
+    for (DecalMask& d : decals) d.init();
+
+    GLuint depthProgram = InitShader("shadow_v.glsl", "shadow_f.glsl");
+    glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "marbleTex"), 0);
+    glUniform1i(glGetUniformLocation(program, "shadowMaps"), 1);
+    glUniform1i(glGetUniformLocation(program, "envMap"), 2);
+    glUniform1i(glGetUniformLocation(program, "decalMask"), 3);
+    glUniform3f(glGetUniformLocation(program, "ambient"), 0.2f, 0.2f, 0.21f);
+    GLint viewPosLoc = glGetUniformLocation(program, "viewPos");
+    GLint envStrengthLoc = glGetUniformLocation(program, "envStrength");
+
+    auto drawScene = [&](GLuint prog) {
+        room.draw(prog);
+        for (const Pedestal& p : pedestals) p.draw(prog);
+        setMaterial(prog, 48.0f, 0.6f, 0.0f);
+        for (size_t i = 0; i < cars.size(); i++) {
+            decals[i].bind(3);
+            cars[i].draw(prog);
+        }
+    };
+    auto setCamera = [&](const glm::mat4& view, const glm::mat4& proj, glm::vec3 eye) {
+        glUniformMatrix4fv(viewLoc, 1, GL_FALSE, glm::value_ptr(view));
+        glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(proj));
+        glUniform3fv(viewPosLoc, 1, glm::value_ptr(eye));
+    };
+
+    // 차와 스포트라이트는 움직이지 않으므로 그림자 맵과 큐브맵은 한 번만 굽는다
+    auto bakeStart = Clock::now();
+    ShadowMaps shadows;
+    shadows.bake(lights, 2048, depthProgram, drawScene);
+    glUseProgram(program);
+    shadows.bind(1);
+    uploadLights(program, lights, shadows.lightSpace);
+
+    EnvMap envMap;
+    const glm::vec3 envCenter(0.0f, 1.5f, 0.0f);
+    glUniform1f(envStrengthLoc, 0.0f);  // 굽는 동안 자기 자신을 샘플링하지 않게
+    envMap.bake(envCenter, 256, [&](const glm::mat4& view, const glm::mat4& proj) {
+        setCamera(view, proj, envCenter);
+        drawScene(program);
+    });
+    envMap.bind(2);
+    glUniform1f(envStrengthLoc, 1.0f);
+    std::cout << "shadow + env bake: " << msSince(bakeStart) << " ms" << std::endl;
+
+    // 클릭 피킹 / 데칼 상태
+    PickHit lastPick;
+    double pickMs = 0, bruteMs = 0;
+    BvhTestResult bvhTest;
+    bool mouseWasDown = false;
+    bool paintMode = false, eraser = false;
+    glm::vec3 decalColor(1.0f, 1.0f, 1.0f);
+    float brushSize = 0.08f;
+    struct { bool active = false; int car, part; glm::vec2 uv; } stroke;
+
     float lastFrame = 0.0f;
     while (!glfwWindowShouldClose(window)) {
         float now = (float)glfwGetTime();
@@ -124,6 +217,61 @@ int main()
             camera.position = p.pushOut(camera.position, BODY_RADIUS);
         camera.position = room.collide(camera.position, BODY_RADIUS);
 
+        glm::mat4 projMat = glm::perspective(glm::radians(60.0f), (float)fbWidth / fbHeight, 0.1f, 100.0f);
+        glm::mat4 viewMat = camera.getViewMatrix();
+
+        // 왼쪽 클릭: Tab 모드면 커서 위치, 아니면 화면 가운데 조준점으로 광선을 쏜다
+        bool mouseDown = glfwGetMouseButton(window, GLFW_MOUSE_BUTTON_LEFT) == GLFW_PRESS
+                      && !(uiMode && ImGui::GetIO().WantCaptureMouse);
+        if (mouseDown) {
+            glm::vec2 ndc(0.0f);
+            if (uiMode) {
+                double mx, my;
+                int ww, wh;
+                glfwGetCursorPos(window, &mx, &my);
+                glfwGetWindowSize(window, &ww, &wh);
+                ndc = glm::vec2(2.0 * mx / ww - 1.0, 1.0 - 2.0 * my / wh);
+            }
+            Ray ray = screenRay(ndc, projMat, viewMat);
+            auto t0 = Clock::now();
+            PickHit hit = pickCars(ray, cars, bvhs);
+            if (!mouseWasDown) {
+                pickMs = msSince(t0);
+                auto t1 = Clock::now();
+                pickCars(ray, cars, bvhs, true);
+                bruteMs = msSince(t1);
+                lastPick = hit;
+                if (hit.valid()) customizePanel.select(hit.car);
+            }
+
+            if (paintMode && hit.valid()) {
+                const Car& car = cars[hit.car];
+                const ObjPart& part = car.parts()[hit.part];
+                const TriMesh& mesh = *part.mesh;
+                if (car.isPaint(part.material) && !mesh.uvs.empty()) {
+                    glm::vec2 uv = hitUV(mesh, hit.tri, hit.u, hit.v);
+                    float r = uvRadius(mesh, hit.tri, car.modelMatrix(), brushSize);
+                    DecalMask& mask = decals[hit.car];
+                    float gap = stroke.active ? glm::length(uv - stroke.uv) : 0.0f;
+                    // 드래그 중엔 이전 점과 사이를 채워 선이 되게. UV 이음새를 건너뛰면 끊는다
+                    if (stroke.active && stroke.car == hit.car && stroke.part == hit.part && gap < 8.0f * r) {
+                        int steps = std::max(1, (int)std::ceil(gap / (0.3f * r)));
+                        for (int k = 1; k <= steps; k++)
+                            mask.stamp(glm::mix(stroke.uv, uv, (float)k / steps), r, decalColor, eraser);
+                    }
+                    else if (r > 0.0f)
+                        mask.stamp(uv, r, decalColor, eraser);
+                    stroke.active = r > 0.0f;
+                    stroke.car = hit.car;
+                    stroke.part = hit.part;
+                    stroke.uv = uv;
+                }
+            }
+        }
+        else
+            stroke.active = false;
+        mouseWasDown = mouseDown;
+
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
         ImGui::NewFrame();
@@ -131,20 +279,58 @@ int main()
         ImGui::Text("pos   %.2f %.2f %.2f", camera.position.x, camera.position.y, camera.position.z);
         ImGui::Text("yaw   %.1f", camera.yaw);
         ImGui::Text("pitch %.1f", camera.pitch);
+        ImGui::Separator();
+        ImGui::DragFloat3("Center light", glm::value_ptr(lights[0].position), 0.05f);
+        ImGui::ColorEdit3("Light color", glm::value_ptr(lights[0].color), ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
         ImGui::End();
         customizePanel.draw(cars);
+
+        ImGui::SetNextWindowPos(ImVec2(ImGui::GetIO().DisplaySize.x - 430.0f, 10.0f), ImGuiCond_FirstUseEver);
+        ImGui::Begin("Pick & Paint", nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+        if (lastPick.valid()) {
+            const Car& car = cars[lastPick.car];
+            const ObjPart& part = car.parts()[lastPick.part];
+            ImGui::Text("car   %s", car.name.c_str());
+            ImGui::Text("part  %s", part.material.c_str());
+            ImGui::Text("tri   %d   t %.3f", lastPick.tri, lastPick.t);
+            if (!part.mesh->uvs.empty()) {
+                glm::vec2 uv = hitUV(*part.mesh, lastPick.tri, lastPick.u, lastPick.v);
+                ImGui::Text("uv    %.4f %.4f", uv.x, uv.y);
+            }
+            else
+                ImGui::Text("uv    (model has no UV)");
+        }
+        else
+            ImGui::Text("click a car");
+        ImGui::Text("click: BVH %.3f ms / brute force %.2f ms", pickMs, bruteMs);
+        if (ImGui::Button("BVH test: 1000 random rays (selected car, ~10 s)"))
+            bvhTest = bvhs[customizePanel.selected()].selfTest(1000);
+        if (bvhTest.rays > 0)
+            ImGui::Text("hits %d, mismatches %d | BVH %.2f ms, brute %.1f ms",
+                        bvhTest.hits, bvhTest.mismatches, bvhTest.bvhMs, bvhTest.bruteMs);
+        ImGui::Separator();
+        ImGui::Checkbox("Paint mode", &paintMode);
+        ImGui::SameLine();
+        ImGui::Checkbox("Eraser", &eraser);
+        ImGui::ColorEdit3("Decal color", glm::value_ptr(decalColor));
+        ImGui::SliderFloat("Brush (m)", &brushSize, 0.02f, 0.5f);
+        if (ImGui::Button("Clear decal (selected car)"))
+            decals[customizePanel.selected()].clear();
+        ImGui::End();
+
+        if (!uiMode) {
+            ImVec2 c(ImGui::GetIO().DisplaySize.x * 0.5f, ImGui::GetIO().DisplaySize.y * 0.5f);
+            ImGui::GetForegroundDrawList()->AddCircleFilled(c, 3.0f, IM_COL32(255, 255, 255, 200));
+        }
         ImGui::Render();
 
         glClearColor(0.1f, 0.1f, 0.12f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
         glUseProgram(program);
-        glm::mat4 projMat = glm::perspective(glm::radians(60.0f), (float)fbWidth / fbHeight, 0.1f, 100.0f);
-        glUniformMatrix4fv(viewLoc, 1, GL_FALSE, glm::value_ptr(camera.getViewMatrix()));
-        glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(projMat));
-        room.draw(program);
-        for (const Pedestal& p : pedestals) p.draw(program);
-        for (const Car& car : cars) car.draw(program);
+        uploadLights(program, lights, shadows.lightSpace);
+        setCamera(viewMat, projMat, camera.position);
+        drawScene(program);
 
         ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
         glfwSwapBuffers(window);

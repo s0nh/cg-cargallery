@@ -1,4 +1,5 @@
 #include "Pedestal.h"
+#include "Lighting.h"
 #include <cmath>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -48,5 +49,6 @@ void Pedestal::draw(GLuint program) const
     glm::mat4 model = glm::translate(glm::mat4(1.0f), center);
     glUniformMatrix4fv(glGetUniformLocation(program, "model"), 1, GL_FALSE, glm::value_ptr(model));
     glUniform3fv(glGetUniformLocation(program, "objectColor"), 1, glm::value_ptr(color));
+    setMaterial(program, 64.0f, 0.5f, 0.2f);
     mesh.draw();
 }

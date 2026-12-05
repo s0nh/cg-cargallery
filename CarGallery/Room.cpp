@@ -1,6 +1,8 @@
 #include "Room.h"
+#include "Lighting.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <glm/gtc/type_ptr.hpp>
 
 static const float PI = 3.14159265f;
@@ -12,6 +14,72 @@ static const glm::vec3 UP(0, 1, 0);
 
 // horizontal unit vector at angle a (radians), measured from +x toward +z
 static glm::vec3 dir(float a) { return glm::vec3(std::cos(a), 0, std::sin(a)); }
+
+// ---- 대리석 바닥 텍스처 (텍스처 한 장 = 4m x 4m, 1m 타일 4x4)
+// 노이즈 격자를 period로 감아서 텍스처 끝과 끝이 이어진다
+static float hash2(int x, int y)
+{
+    uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return (h ^ (h >> 16)) / 4294967295.0f;
+}
+
+static float valueNoise(float x, float y, int period)
+{
+    int xi = (int)std::floor(x), yi = (int)std::floor(y);
+    float fx = x - xi, fy = y - yi;
+    fx = fx * fx * (3 - 2 * fx);
+    fy = fy * fy * (3 - 2 * fy);
+    auto h = [period](int i, int j) { return hash2(((i % period) + period) % period, ((j % period) + period) % period); };
+    float a = h(xi, yi), b = h(xi + 1, yi), c = h(xi, yi + 1), d = h(xi + 1, yi + 1);
+    return (a + (b - a) * fx) + ((c + (d - c) * fx) - (a + (b - a) * fx)) * fy;
+}
+
+static float fbm(float u, float v)
+{
+    float sum = 0, amp = 0.5f;
+    int period = 8;
+    for (int i = 0; i < 5; i++) {
+        sum += amp * valueNoise(u * period, v * period, period);
+        period *= 2;
+        amp *= 0.5f;
+    }
+    return sum;
+}
+
+static GLuint makeMarbleTexture(int size)
+{
+    const int TILES = 4;
+    const glm::vec3 white(0.92f, 0.91f, 0.88f), vein(0.42f, 0.42f, 0.45f), grout(0.22f, 0.22f, 0.23f);
+    std::vector<unsigned char> px(size * size * 3);
+    for (int y = 0; y < size; y++)
+        for (int x = 0; x < size; x++) {
+            float u = (x + 0.5f) / size, v = (y + 0.5f) / size;
+            float n = fbm(u, v);
+            float m = std::fabs(std::sin(2 * PI * (2 * u + v) + 7.0f * n));
+            glm::vec3 c = glm::mix(vein, white, std::pow(m, 0.25f)) * (0.95f + 0.1f * n);
+
+            int tile = size / TILES;
+            int gx = std::min(x % tile, tile - 1 - x % tile), gy = std::min(y % tile, tile - 1 - y % tile);
+            if (std::min(gx, gy) < 2) c = grout;
+
+            for (int k = 0; k < 3; k++)
+                px[(y * size + x) * 3 + k] = (unsigned char)(glm::clamp(c[k], 0.0f, 1.0f) * 255.0f);
+        }
+
+    GLuint tex;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, size, size, 0, GL_RGB, GL_UNSIGNED_BYTE, px.data());
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    return tex;
+}
 
 // One triangle. The vertex order is flipped when needed so the front face is on the side
 // the normals point to: callers only give the right normals, culling then keeps the face.
@@ -113,6 +181,7 @@ Room::Room(float radius, float height, const std::vector<float>& bayAngles, GLui
     ceiling.upload(program);
     wall.upload(program);
     bayWall.upload(program);
+    marbleTex = makeMarbleTexture(1024);
 }
 
 // Works on the floor plan (x/z): the walker is a circle, the walls are the edge of
@@ -147,10 +216,19 @@ glm::vec3 Room::collide(glm::vec3 pos, float bodyRadius) const
 void Room::draw(GLuint program) const
 {
     GLint color = glGetUniformLocation(program, "objectColor");
+    GLint marble = glGetUniformLocation(program, "useMarble");
     glUniformMatrix4fv(glGetUniformLocation(program, "model"), 1, GL_FALSE, glm::value_ptr(glm::mat4(1.0f)));
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, marbleTex);
 
+    glUniform1i(marble, 1);
+    setMaterial(program, 96.0f, 0.6f, 0.0f);
+    floor.draw();
+    glUniform1i(marble, 0);
+
+    setMaterial(program, 8.0f, 0.05f, 0.0f);
     const std::pair<const TriMesh*, glm::vec3> parts[] = {
-        { &floor, floorColor }, { &ceiling, ceilingColor }, { &wall, wallColor }, { &bayWall, bayColor },
+        { &ceiling, ceilingColor }, { &wall, wallColor }, { &bayWall, bayColor },
     };
     for (auto& p : parts) {
         glUniform3fv(color, 1, glm::value_ptr(p.second));

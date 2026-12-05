@@ -44,13 +44,16 @@ void Car::draw(GLuint program) const
 {
     glUniformMatrix4fv(glGetUniformLocation(program, "model"), 1, GL_FALSE, glm::value_ptr(model));
     GLint colorLoc = glGetUniformLocation(program, "objectColor");
+    GLint decalLoc = glGetUniformLocation(program, "useDecal");
 
     // downloaded models often have faces wound the wrong way; don't let culling punch holes in them
     glDisable(GL_CULL_FACE);
     for (const ObjPart& part : obj.parts) {
         if (part.mesh->positions.empty()) continue;  // e.g. the "default" part when every face has a usemtl
         glUniform3fv(colorLoc, 1, glm::value_ptr(partColor(part.material)));
+        glUniform1i(decalLoc, part.material == paintMaterial && !part.mesh->uvs.empty());
         part.mesh->draw();
     }
+    glUniform1i(decalLoc, 0);
     glEnable(GL_CULL_FACE);
 }

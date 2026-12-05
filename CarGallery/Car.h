@@ -27,6 +27,10 @@ public:
     bool loaded() const { return !obj.parts.empty(); }
     void draw(GLuint program) const;
 
+    const std::vector<ObjPart>& parts() const { return obj.parts; }
+    const glm::mat4& modelMatrix() const { return model; }
+    bool isPaint(const std::string& material) const { return material == paintMaterial; }
+
 private:
     ObjLoader obj;
     std::string paintMaterial;
