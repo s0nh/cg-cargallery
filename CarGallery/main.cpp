@@ -23,6 +23,7 @@
 #include "Bvh.h"
 #include "Picker.h"
 #include "DecalMask.h"
+#include "DriverSeat.h"
 
 using Clock = std::chrono::high_resolution_clock;
 static double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -44,6 +45,9 @@ float lastX = SCR_WIDTH / 2.0f, lastY = SCR_HEIGHT / 2.0f;
 
 // Tab toggles UI mode: the cursor is freed so ImGui can be clicked, and the view stops turning
 bool uiMode = false;
+
+// E gets into / out of the nearest car; the key callback only records the press
+bool seatKeyPressed = false;
 
 // the walker's size on the floor plan for collision: a circle this wide around the camera
 const float BODY_RADIUS = 0.3f;
@@ -106,6 +110,11 @@ int main()
     cars.emplace_back("Mercedes-Benz S65", "assets/cars/s65.obj", "sw222_paint", pedestals[2].top(), carYaw[2], 5.1f, program);
     cars.emplace_back("Jeep Gladiator", "assets/cars/gladiator.obj", "Jeep_GladiatorRewardRecycled_2019Paint_Material", pedestals[3].top(), carYaw[3], 5.5f, program);
     cars.emplace_back("Kia Optima K5", "assets/cars/optima.obj", "insta_ua1k.006", pedestals[4].top(), carYaw[4], 4.9f, program);
+    // the Optima's material names say nothing; these come from its original glTF materials
+    cars[4].setKind("insta_ua1k.007", Glass);      // windows
+    cars[4].setKind("insta_ua1k.008", LampCover);  // headlamp covers
+    cars[4].setKind("insta_ua1k", RedLens);        // tail lamps
+    cars[4].setKind("insta_ua1k.004", Metal);      // chrome trim
 
     // starting paint, left to right in rainbow order; the Customize panel can change each one
     const glm::vec3 rainbow[5] = {
@@ -118,6 +127,7 @@ int main()
     for (int i = 0; i < 5; i++)
         cars[i].config.bodyColor = rainbow[i];
     CustomizePanel customizePanel;
+    DriverSeat driverSeat;
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);  // a room face with the wrong winding disappears, so mistakes are visible
@@ -216,6 +226,10 @@ int main()
         for (const Pedestal& p : pedestals)
             camera.position = p.pushOut(camera.position, BODY_RADIUS);
         camera.position = room.collide(camera.position, BODY_RADIUS);
+
+        if (seatKeyPressed) driverSeat.toggle(camera, cars);
+        seatKeyPressed = false;
+        driverSeat.hold(camera, cars);
 
         glm::mat4 projMat = glm::perspective(glm::radians(60.0f), (float)fbWidth / fbHeight, 0.1f, 100.0f);
         glm::mat4 viewMat = camera.getViewMatrix();
@@ -365,6 +379,7 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
         glfwSetInputMode(window, GLFW_CURSOR, uiMode ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
         firstMouse = true;  // the cursor jumps when the mode changes; don't turn that jump into a rotation
     }
+    if (key == GLFW_KEY_E && action == GLFW_PRESS) seatKeyPressed = true;
 }
 
 void mouse_callback(GLFWwindow* window, double xpos, double ypos)
