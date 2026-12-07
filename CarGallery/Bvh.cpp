@@ -152,6 +152,26 @@ bool Bvh::intersectBrute(glm::vec3 o, glm::vec3 d, RayHit& hit) const
     return found;
 }
 
+void Bvh::inSphere(glm::vec3 center, float radius, std::vector<TriRef>& out) const
+{
+    if (nodes.empty()) return;
+    int stack[64];
+    int sp = 0;
+    stack[sp++] = 0;
+    while (sp > 0) {
+        const Node& n = nodes[stack[--sp]];
+        // 박스에서 구 중심에 가장 가까운 점이 반지름 밖이면 겹치지 않는다
+        glm::vec3 d = glm::clamp(center, n.bmin, n.bmax) - center;
+        if (glm::dot(d, d) > radius * radius) continue;
+        if (n.count > 0) {
+            out.insert(out.end(), tris.begin() + n.first, tris.begin() + n.first + n.count);
+            continue;
+        }
+        stack[sp++] = n.left;
+        stack[sp++] = n.right;
+    }
+}
+
 BvhTestResult Bvh::selfTest(int rays) const
 {
     BvhTestResult res;

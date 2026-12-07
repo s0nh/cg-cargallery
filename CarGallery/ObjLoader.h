@@ -13,7 +13,7 @@ struct ObjPart
     std::unique_ptr<TriMesh> mesh;  // this part's triangles; Car uploads them to the GPU
 };
 
-// Minimal OBJ reader: v, vt, vn, f, usemtl. Portable rewrite of the practice CObjLoader,
+// Minimal OBJ reader: v, vn, f, usemtl. Portable rewrite of the practice CObjLoader,
 // which uses Windows-only _splitpath. .mtl files are not read (see tools/gltf2obj.py).
 class ObjLoader
 {
@@ -30,7 +30,6 @@ public:
 private:
     std::vector<glm::vec3> positions;
     std::vector<glm::vec3> normals;
-    std::vector<glm::vec2> texcoords;
 
     int partFor(const std::string& material);  // index of the part, created if new
 };

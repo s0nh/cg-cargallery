@@ -2,10 +2,10 @@
 
 in vec3 worldPos;
 in vec3 normal;
-in vec2 uv;
+in vec4 paint;
 out vec4 fColor;
 
-// ---- 공동 규약: 광원 / 텍스처 유닛 (0 marble, 1 shadow, 2 env, 3 decal)
+// ---- 공동 규약: 광원 / 텍스처 유닛 (0 marble, 1 shadow, 2 env)
 #define MAX_LIGHTS 8
 struct Light
 {
@@ -23,7 +23,6 @@ uniform sampler2DArray shadowMaps;
 uniform samplerCube envMap;
 uniform float envStrength;
 uniform sampler2D marbleTex;
-uniform sampler2D decalMask;
 uniform vec3 viewPos;
 uniform vec3 ambient;
 // ----
@@ -124,10 +123,8 @@ void main()
 
 	vec3 base = objectColor;
 	if (useMarble) base = texture(marbleTex, worldPos.xz / 4.0).rgb;
-	if (useDecal) {
-		vec4 d = texture(decalMask, uv);
-		base = mix(base, d.rgb, d.a);
-	}
+	// 꼭짓점에 칠한 색 (rgb 에 a 가 이미 곱해져 있다)
+	if (useDecal) base = base * (1.0 - paint.a) + paint.rgb;
 
 	vec3 color = usePBR ? pbrAmbient(n, v, base) : ambient * base;
 	for (int i = 0; i < numLights; i++) {

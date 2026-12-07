@@ -4,21 +4,22 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
 
+// longest edge of a body paint triangle, in meters: how fine a brush stroke can be
+static const float PAINT_EDGE = 0.02f;
+
 Car::Car(const std::string& name, const std::string& objPath, const std::string& paintMaterial,
          glm::vec3 standOn, float yawDegrees, float length, GLuint program)
     : name(name), paintMaterial(paintMaterial)
 {
     if (!obj.load(objPath)) return;
     splitLampCovers();
-    for (ObjPart& part : obj.parts)
-        if (!part.mesh->positions.empty()) part.mesh->upload(program);
 
     // downloaded models come in any unit and origin: scale the longer side (x or z) to `length`
     // meters, and put the bottom center of the bounding box on standOn.
     // read right to left: center at origin -> scale -> turn -> move onto the stand
     glm::vec3 size = obj.bboxMax - obj.bboxMin;
     glm::vec3 bottomCenter((obj.bboxMin.x + obj.bboxMax.x) / 2, obj.bboxMin.y, (obj.bboxMin.z + obj.bboxMax.z) / 2);
-    float scale = length / glm::max(size.x, size.z);
+    scale = length / glm::max(size.x, size.z);
     model = glm::translate(glm::mat4(1.0f), standOn)
           * glm::rotate(glm::mat4(1.0f), glm::radians(yawDegrees), glm::vec3(0, 1, 0))
           * glm::scale(glm::mat4(1.0f), glm::vec3(scale))
@@ -27,6 +28,15 @@ Car::Car(const std::string& name, const std::string& objPath, const std::string&
     // no seat in the file, so guess from the bounding box: left of center (+x when the front
     // faces +z), 3/4 of the way up, in the middle of the length
     seat = bottomCenter + glm::vec3(0.2f * size.x, 0.75f * size.y, 0.0f);
+
+    for (ObjPart& part : obj.parts) {
+        // brushed-on paint is kept per vertex (VertexPaint), so the body needs a vertex every few cm
+        if (isPaint(part.material)) {
+            part.mesh->subdivide(PAINT_EDGE / scale);
+            part.mesh->paint.assign(part.mesh->positions.size(), glm::vec4(0.0f));
+        }
+        if (!part.mesh->positions.empty()) part.mesh->upload(program);
+    }
 }
 
 // the look of each kind: color, then finish (metallic, roughness, transparency)
@@ -101,7 +111,6 @@ void Car::splitLampCovers()
             for (size_t k = t; k < t + 3; k++) {
                 side.positions.push_back(all.positions[k]);
                 side.normals.push_back(all.normals[k]);
-                if (!all.uvs.empty()) side.uvs.push_back(all.uvs[k]);
             }
         }
         if (lamp.positions.empty()) continue;
@@ -148,7 +157,7 @@ void Car::drawParts(GLuint program, bool transparent) const
         if ((finish.transparency > 0.0f) != transparent) continue;
 
         glUniform3fv(colorLoc, 1, glm::value_ptr(partColor(kind)));
-        glUniform1i(decalLoc, kind == Paint && !part.mesh->uvs.empty());
+        glUniform1i(decalLoc, !part.mesh->paint.empty());
         finish.apply(program);
         part.mesh->draw();
     }

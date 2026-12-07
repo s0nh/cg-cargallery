@@ -27,6 +27,10 @@ public:
     bool intersect(glm::vec3 origin, glm::vec3 dir, RayHit& hit) const;
     bool intersectBrute(glm::vec3 origin, glm::vec3 dir, RayHit& hit) const;
 
+    // 구와 겹치는 리프의 삼각형을 out 에 모은다 (구 밖의 삼각형도 조금 섞인다)
+    struct TriRef { int part, tri; };
+    void inSphere(glm::vec3 center, float radius, std::vector<TriRef>& out) const;
+
     // bbox 주변에서 bbox 안쪽으로 쏘는 무작위 광선으로 전수 검사와 비교
     BvhTestResult selfTest(int rays) const;
 
@@ -40,7 +44,6 @@ private:
         int left = -1, right = -1;
         int first = 0, count = 0;  // count > 0 이면 리프
     };
-    struct TriRef { int part, tri; };
     struct BuildTri;
 
     std::vector<Node> nodes;

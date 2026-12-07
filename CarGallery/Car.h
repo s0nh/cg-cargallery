@@ -41,6 +41,7 @@ public:
 
     const std::vector<ObjPart>& parts() const { return obj.parts; }
     const glm::mat4& modelMatrix() const { return model; }
+    float modelScale() const { return scale; }  // meters per model unit
     bool isPaint(const std::string& material) const { return material == paintMaterial; }
 
     // world position of the driver's eyes, and the direction the car faces
@@ -51,6 +52,7 @@ private:
     ObjLoader obj;
     std::string paintMaterial;
     glm::mat4 model = glm::mat4(1.0f);
+    float scale = 1.0f;
     glm::vec3 seat = glm::vec3(0.0f);  // driver's eyes in model space
     std::map<std::string, PartKind> namedKinds;  // from setKind; checked before the name rules
 
