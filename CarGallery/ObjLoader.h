@@ -18,6 +18,9 @@ struct ObjPart
 class ObjLoader
 {
 public:
+    ObjLoader() = default;
+    ObjLoader(const ObjLoader&) = delete;
+    ObjLoader(ObjLoader&&) = default;
     std::vector<ObjPart> parts;
     glm::vec3 bboxMin = glm::vec3(0.0f);
     glm::vec3 bboxMax = glm::vec3(0.0f);
