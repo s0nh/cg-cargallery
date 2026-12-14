@@ -169,12 +169,19 @@ int main()
     GLint viewPosLoc = glGetUniformLocation(program, "viewPos");
     GLint envStrengthLoc = glGetUniformLocation(program, "envStrength");
 
-    auto drawScene = [&](GLuint prog) {
+    // 차마다 자기 큐브맵. 굽는 동안 그 차(skipCar)는 빼고 그린다
+    std::vector<EnvMap> envMaps(cars.size());
+    auto drawSceneSkip = [&](GLuint prog, int skipCar) {
         room.draw(prog);
         for (const Pedestal& p : pedestals) p.draw(prog);
         setMaterial(prog, 48.0f, 0.6f, 0.0f);
-        for (const Car& car : cars) car.draw(prog);
+        for (size_t i = 0; i < cars.size(); i++) {
+            if ((int)i == skipCar) continue;
+            envMaps[i].bind(2);
+            cars[i].draw(prog);
+        }
     };
+    auto drawScene = [&](GLuint prog) { drawSceneSkip(prog, -1); };
     auto setCamera = [&](const glm::mat4& view, const glm::mat4& proj, glm::vec3 eye) {
         glUniformMatrix4fv(viewLoc, 1, GL_FALSE, glm::value_ptr(view));
         glUniformMatrix4fv(projLoc, 1, GL_FALSE, glm::value_ptr(proj));
@@ -189,14 +196,14 @@ int main()
     shadows.bind(1);
     uploadLights(program, lights, shadows.lightSpace);
 
-    EnvMap envMap;
-    const glm::vec3 envCenter(0.0f, 1.5f, 0.0f);
     glUniform1f(envStrengthLoc, 0.0f);  // 굽는 동안 자기 자신을 샘플링하지 않게
-    envMap.bake(envCenter, 256, [&](const glm::mat4& view, const glm::mat4& proj) {
-        setCamera(view, proj, envCenter);
-        drawScene(program);
-    });
-    envMap.bind(2);
+    for (size_t i = 0; i < cars.size(); i++) {
+        const glm::vec3 envCenter = pedestals[i].top() + glm::vec3(0.0f, 0.7f, 0.0f);
+        envMaps[i].bake(envCenter, 256, [&](const glm::mat4& view, const glm::mat4& proj) {
+            setCamera(view, proj, envCenter);
+            drawSceneSkip(program, (int)i);
+        });
+    }
     glUniform1f(envStrengthLoc, 1.0f);
     std::cout << "shadow + env bake: " << msSince(bakeStart) << " ms" << std::endl;
 

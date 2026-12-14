@@ -5,7 +5,7 @@
 #include <glm/glm.hpp>
 #include <functional>
 
-// 홀 중앙에서 한 번 구운 큐브맵. 밉맵이 있어서 textureLod로 거친 반사도 가능
+// 한 지점에서 한 번 구운 큐브맵. 밉맵이 있어서 textureLod로 거친 반사도 가능
 class EnvMap
 {
 public:
