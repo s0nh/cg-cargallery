@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Asset prep tool (not part of the program): convert a Sketchfab glTF to OBJ.
 
-Keeps only the shape: positions, normals, triangles, plus the material NAME of
-each piece as "usemtl" so the program can tell body / glass / tires apart.
+Keeps only the shape: positions, normals, texture coordinates, triangles, plus the
+material NAME of each piece as "usemtl" so the program can tell body / glass / tires apart.
 Colors and textures are dropped on purpose: appearance is implemented in our code.
 No .mtl file is written.
 
@@ -17,11 +17,11 @@ import os
 import struct
 
 COMPONENT = {5121: 'B', 5123: 'H', 5125: 'I', 5126: 'f'}  # unsigned byte/short/int, float
-COUNT = {'SCALAR': 1, 'VEC3': 3}
+COUNT = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3}
 
 
 def read_accessor(gltf, buffers, index):
-    """Returns a list of tuples (VEC3) or ints (SCALAR)."""
+    """Returns a list of tuples (VEC2, VEC3) or ints (SCALAR)."""
     acc = gltf['accessors'][index]
     view = gltf['bufferViews'][acc['bufferView']]
     fmt = COMPONENT[acc['componentType']]
@@ -92,10 +92,11 @@ def main():
     out = open(args.obj, 'w')
     out.write('# converted from %s by tools/gltf2obj.py (shape only)\n' % os.path.basename(args.gltf))
     base = 1  # OBJ indices start at 1 and count across the whole file
+    uv_base = 1  # vt has its own count: not every piece has texture coordinates
     triangles = 0
 
     def visit(node_index, parent):
-        nonlocal base, triangles
+        nonlocal base, uv_base, triangles
         node = gltf['nodes'][node_index]
         world = mat_mul(parent, local_matrix(node))
         if 'mesh' in node:
@@ -107,6 +108,7 @@ def main():
                     continue
                 pos = read_accessor(gltf, buffers, prim['attributes']['POSITION'])
                 nor = read_accessor(gltf, buffers, prim['attributes']['NORMAL'])
+                uvs = read_accessor(gltf, buffers, prim['attributes']['TEXCOORD_0']) if 'TEXCOORD_0' in prim['attributes'] else []
                 idx = read_accessor(gltf, buffers, prim['indices']) if 'indices' in prim else list(range(len(pos)))
 
                 out.write('o %s\nusemtl %s\n' % (node.get('name', 'node%d' % node_index).replace(' ', '_'),
@@ -115,10 +117,15 @@ def main():
                     out.write('v %.6g %.6g %.6g\n' % transform_point(world, p))
                 for n in nor:
                     out.write('vn %.3g %.3g %.3g\n' % transform_normal(world, n))
+                for u, v in uvs:
+                    out.write('vt %.6g %.6g\n' % (u, 1 - v))  # glTF counts v from the top, OBJ from the bottom
                 for t in range(0, len(idx) - 2, 3):
-                    a, b, c = idx[t] + base, idx[t + 1] + base, idx[t + 2] + base
-                    out.write('f %d//%d %d//%d %d//%d\n' % (a, a, b, b, c, c))
+                    corners = []
+                    for i in idx[t:t + 3]:
+                        corners.append('%d/%d/%d' % (i + base, i + uv_base, i + base) if uvs else '%d//%d' % (i + base, i + base))
+                    out.write('f %s\n' % ' '.join(corners))
                 base += len(pos)
+                uv_base += len(uvs)
                 triangles += len(idx) // 3
         for child in node.get('children', []):
             visit(child, world)

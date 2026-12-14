@@ -16,3 +16,7 @@ external/include/GLFW/
 
 # Linux build output (g++ -o CarGallery/CarGallery)
 /CarGallery/CarGallery
+
+# Windows build output (clang++ -o CarGallery/CarGallery.exe)
+/CarGallery/CarGallery.exe
+/CarGallery/CarGallery.pdb

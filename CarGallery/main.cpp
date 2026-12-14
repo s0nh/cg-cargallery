@@ -22,7 +22,8 @@
 #include "EnvMap.h"
 #include "Bvh.h"
 #include "Picker.h"
-#include "DecalMask.h"
+#include "VertexPaint.h"
+#include "DriverSeat.h"
 
 using Clock = std::chrono::high_resolution_clock;
 static double msSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
@@ -44,6 +45,9 @@ float lastX = SCR_WIDTH / 2.0f, lastY = SCR_HEIGHT / 2.0f;
 
 // Tab toggles UI mode: the cursor is freed so ImGui can be clicked, and the view stops turning
 bool uiMode = false;
+
+// E gets into / out of the nearest car; the key callback only records the press
+bool seatKeyPressed = false;
 
 // the walker's size on the floor plan for collision: a circle this wide around the camera
 const float BODY_RADIUS = 0.3f;
@@ -106,6 +110,11 @@ int main()
     cars.emplace_back("Mercedes-Benz S65", "assets/cars/s65.obj", "sw222_paint", pedestals[2].top(), carYaw[2], 5.1f, program);
     cars.emplace_back("Jeep Gladiator", "assets/cars/gladiator.obj", "Jeep_GladiatorRewardRecycled_2019Paint_Material", pedestals[3].top(), carYaw[3], 5.5f, program);
     cars.emplace_back("Kia Optima K5", "assets/cars/optima.obj", "insta_ua1k.006", pedestals[4].top(), carYaw[4], 4.9f, program);
+    // the Optima's material names say nothing; these come from its original glTF materials
+    cars[4].setKind("insta_ua1k.007", Glass);      // windows
+    cars[4].setKind("insta_ua1k.008", LampCover);  // headlamp covers
+    cars[4].setKind("insta_ua1k", RedLens);        // tail lamps
+    cars[4].setKind("insta_ua1k.004", Metal);      // chrome trim
 
     // starting paint, left to right in rainbow order; the Customize panel can change each one
     const glm::vec3 rainbow[5] = {
@@ -118,6 +127,7 @@ int main()
     for (int i = 0; i < 5; i++)
         cars[i].config.bodyColor = rainbow[i];
     CustomizePanel customizePanel;
+    DriverSeat driverSeat;
 
     glEnable(GL_DEPTH_TEST);
     glEnable(GL_CULL_FACE);  // a room face with the wrong winding disappears, so mistakes are visible
@@ -146,15 +156,15 @@ int main()
                   << " nodes, " << msSince(t0) << " ms" << std::endl;
     }
 
-    std::vector<DecalMask> decals(cars.size());
-    for (DecalMask& d : decals) d.init();
+    std::vector<VertexPaint> paints(cars.size());
+    for (size_t i = 0; i < cars.size(); i++)
+        paints[i].init(cars[i].parts(), bvhs[i]);
 
     GLuint depthProgram = InitShader("shadow_v.glsl", "shadow_f.glsl");
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "marbleTex"), 0);
     glUniform1i(glGetUniformLocation(program, "shadowMaps"), 1);
     glUniform1i(glGetUniformLocation(program, "envMap"), 2);
-    glUniform1i(glGetUniformLocation(program, "decalMask"), 3);
     glUniform3f(glGetUniformLocation(program, "ambient"), 0.2f, 0.2f, 0.21f);
     GLint viewPosLoc = glGetUniformLocation(program, "viewPos");
     GLint envStrengthLoc = glGetUniformLocation(program, "envStrength");
@@ -163,10 +173,7 @@ int main()
         room.draw(prog);
         for (const Pedestal& p : pedestals) p.draw(prog);
         setMaterial(prog, 48.0f, 0.6f, 0.0f);
-        for (size_t i = 0; i < cars.size(); i++) {
-            decals[i].bind(3);
-            cars[i].draw(prog);
-        }
+        for (const Car& car : cars) car.draw(prog);
     };
     auto setCamera = [&](const glm::mat4& view, const glm::mat4& proj, glm::vec3 eye) {
         glUniformMatrix4fv(viewLoc, 1, GL_FALSE, glm::value_ptr(view));
@@ -201,7 +208,7 @@ int main()
     bool paintMode = false, eraser = false;
     glm::vec3 decalColor(1.0f, 1.0f, 1.0f);
     float brushSize = 0.08f;
-    struct { bool active = false; int car, part; glm::vec2 uv; } stroke;
+    struct { bool active = false; int car; glm::vec3 pos; } stroke;
 
     float lastFrame = 0.0f;
     while (!glfwWindowShouldClose(window)) {
@@ -216,6 +223,10 @@ int main()
         for (const Pedestal& p : pedestals)
             camera.position = p.pushOut(camera.position, BODY_RADIUS);
         camera.position = room.collide(camera.position, BODY_RADIUS);
+
+        if (seatKeyPressed) driverSeat.toggle(camera, cars);
+        seatKeyPressed = false;
+        driverSeat.hold(camera, cars);
 
         glm::mat4 projMat = glm::perspective(glm::radians(60.0f), (float)fbWidth / fbHeight, 0.1f, 100.0f);
         glm::mat4 viewMat = camera.getViewMatrix();
@@ -247,30 +258,31 @@ int main()
             if (paintMode && hit.valid()) {
                 const Car& car = cars[hit.car];
                 const ObjPart& part = car.parts()[hit.part];
-                const TriMesh& mesh = *part.mesh;
-                if (car.isPaint(part.material) && !mesh.uvs.empty()) {
-                    glm::vec2 uv = hitUV(mesh, hit.tri, hit.u, hit.v);
-                    float r = uvRadius(mesh, hit.tri, car.modelMatrix(), brushSize);
-                    DecalMask& mask = decals[hit.car];
-                    float gap = stroke.active ? glm::length(uv - stroke.uv) : 0.0f;
-                    // 드래그 중엔 이전 점과 사이를 채워 선이 되게. UV 이음새를 건너뛰면 끊는다
-                    if (stroke.active && stroke.car == hit.car && stroke.part == hit.part && gap < 8.0f * r) {
-                        int steps = std::max(1, (int)std::ceil(gap / (0.3f * r)));
-                        for (int k = 1; k <= steps; k++)
-                            mask.stamp(glm::mix(stroke.uv, uv, (float)k / steps), r, decalColor, eraser);
+                if (car.isPaint(part.material)) {
+                    // 맞은 점과 붓 반지름을 차의 모델 공간으로 (붓 크기는 미터)
+                    const glm::vec3* p = &part.mesh->positions[3 * hit.tri];
+                    glm::vec3 pos = p[0] * (1.0f - hit.u - hit.v) + p[1] * hit.u + p[2] * hit.v;
+                    float r = brushSize / car.modelScale();
+                    // 드래그 중엔 이전 점과 사이를 채워 선이 되게. 멀리 건너뛰면 끊는다
+                    int steps = 1;
+                    if (stroke.active && stroke.car == hit.car) {
+                        float gap = glm::length(pos - stroke.pos);
+                        if (gap < 8.0f * r) steps = std::max(1, (int)std::ceil(gap / (0.3f * r)));
                     }
-                    else if (r > 0.0f)
-                        mask.stamp(uv, r, decalColor, eraser);
-                    stroke.active = r > 0.0f;
+                    for (int k = 1; k <= steps; k++) {
+                        glm::vec3 center = steps > 1 ? glm::mix(stroke.pos, pos, (float)k / steps) : pos;
+                        paints[hit.car].stamp(center, r, decalColor, eraser);
+                    }
+                    stroke.active = true;
                     stroke.car = hit.car;
-                    stroke.part = hit.part;
-                    stroke.uv = uv;
+                    stroke.pos = pos;
                 }
             }
         }
         else
             stroke.active = false;
         mouseWasDown = mouseDown;
+        for (VertexPaint& paint : paints) paint.flush();
 
         ImGui_ImplOpenGL3_NewFrame();
         ImGui_ImplGlfw_NewFrame();
@@ -293,12 +305,6 @@ int main()
             ImGui::Text("car   %s", car.name.c_str());
             ImGui::Text("part  %s", part.material.c_str());
             ImGui::Text("tri   %d   t %.3f", lastPick.tri, lastPick.t);
-            if (!part.mesh->uvs.empty()) {
-                glm::vec2 uv = hitUV(*part.mesh, lastPick.tri, lastPick.u, lastPick.v);
-                ImGui::Text("uv    %.4f %.4f", uv.x, uv.y);
-            }
-            else
-                ImGui::Text("uv    (model has no UV)");
         }
         else
             ImGui::Text("click a car");
@@ -315,7 +321,7 @@ int main()
         ImGui::ColorEdit3("Decal color", glm::value_ptr(decalColor));
         ImGui::SliderFloat("Brush (m)", &brushSize, 0.02f, 0.5f);
         if (ImGui::Button("Clear decal (selected car)"))
-            decals[customizePanel.selected()].clear();
+            paints[customizePanel.selected()].clear();
         ImGui::End();
 
         if (!uiMode) {
@@ -365,6 +371,7 @@ void key_callback(GLFWwindow* window, int key, int scancode, int action, int mod
         glfwSetInputMode(window, GLFW_CURSOR, uiMode ? GLFW_CURSOR_NORMAL : GLFW_CURSOR_DISABLED);
         firstMouse = true;  // the cursor jumps when the mode changes; don't turn that jump into a rotation
     }
+    if (key == GLFW_KEY_E && action == GLFW_PRESS) seatKeyPressed = true;
 }
 
 void mouse_callback(GLFWwindow* window, double xpos, double ypos)

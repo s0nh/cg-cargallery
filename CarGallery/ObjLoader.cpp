@@ -36,7 +36,8 @@ bool ObjLoader::load(const std::string& objPath)
             current = partFor(name);
         }
         else if (tag == "f") {
-            // corners look like "v", "v/vt", "v//vn" or "v/vt/vn"; OBJ counts from 1
+            // corners look like "v", "v/vt", "v//vn" or "v/vt/vn"; OBJ counts from 1.
+            // texture coordinates (vt) are not used
             std::vector<int> v, vn;
             std::string corner;
             while (in >> corner) {
